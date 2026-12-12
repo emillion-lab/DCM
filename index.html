@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DCM преглед</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#111;color:#eee;font:15px system-ui,sans-serif;display:flex;flex-direction:column;height:100dvh}
+header,footer{padding:8px 10px}
+button,.btn{background:#2a2a2a;color:#eee;border:1px solid #444;border-radius:8px;padding:8px 12px;font:inherit}
+button.on{background:#1565c0;border-color:#1e88e5}
+.row{display:flex;gap:6px;align-items:center;margin-top:6px}
+.row label{width:86px;font-size:13px;color:#aaa}
+.row input{flex:1;min-width:0}
+#stage{flex:1;min-height:0;position:relative;overflow:hidden}
+canvas{width:100%;height:100%;touch-action:none;display:block}
+#msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:#bbb;pointer-events:none}
+input[type=file]{display:none}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <label class="btn">Отвори .dcm<input id="file" type="file" multiple></label>
+  <span id="info" style="font-size:12px;color:#888"></span>
+  <div class="row hide" id="modes">
+    <button data-m="ax" class="on">Отгоре</button>
+    <button data-m="co">Отпред</button>
+    <button data-m="sa">Отстрани</button>
+    <button id="save">PNG</button>
+  </div>
+</header>
+<div id="stage"><canvas id="cv"></canvas><div id="msg">Избери .dcm файл.<br>Файлът остава на устройството и не се качва никъде.</div></div>
+<footer class="hide" id="ctl">
+  <div class="row"><label id="sl">Срез</label><input id="s" type="range" min="0"></div>
+  <div class="row" id="angRow"><label>Завъртане</label><input id="a" type="range" min="-90" max="90" value="0"></div>
+  <div class="row"><label>Яркост</label><input id="wc" type="range"></div>
+  <div class="row"><label>Контраст</label><input id="ww" type="range"></div>
+  <div style="font-size:11px;color:#777;margin-top:4px">Един пръст: мести и сменя кръста · два пръста: увеличение. Не е за поставяне на диагноза.</div>
+</footer>
+<script>
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d'),off=document.createElement('canvas'),octx=off.getContext('2d');
+let V=null,mode='ax',cur={x:0,y:0,z:0},zoom=1,pan={x:0,y:0},rect=null;
+
+const LONG=['OB','OW','OF','SQ','UT','UN','OD','OL','UC','UR','OV','SV','UV'];
+function parse(buf){
+  const d=new DataView(buf),u=new Uint8Array(buf),t={};
+  const str=(o,l)=>new TextDecoder().decode(u.subarray(o,o+l)).replace(/\0/g,'').trim();
+  let p=(buf.byteLength>132&&str(128,4)==='DICM')?132:0,syntax='1.2.840.10008.1.2.1',depth=0;
+  if(p===0) syntax='1.2.840.10008.1.2';
+  while(p+8<=buf.byteLength){
+    const g=d.getUint16(p,true),e=d.getUint16(p+2,true),key=g*65536+e;
+    if(g===0xfffe){const l=d.getUint32(p+4,true);p+=8;if(e===0xe000){if(l!==0xffffffff)p+=l;}else if(e===0xe0dd)depth--;continue;}
+    const explicit=g===2||syntax!=='1.2.840.10008.1.2';
+    let vr='',len,h;
+    if(explicit){
+      vr=String.fromCharCode(u[p+4],u[p+5]);
+      if(LONG.includes(vr)){len=d.getUint32(p+8,true);h=12;}else{len=d.getUint16(p+6,true);h=8;}
+    }else{len=d.getUint32(p+4,true);h=8;}
+    p+=h;
+    if(key===0x7fe00010&&depth===0){
+      if(len===0xffffffff) throw Error('Компресиран DICOM. Още не се поддържа.');
+      t.pixelOffset=p;t.pixelLength=len;return {t,syntax};
+    }
+    if(len===0xffffffff){depth++;continue;}
+    if(depth===0&&len<256&&p+len<=buf.byteLength){
+      const num=()=>(vr==='US'||(!vr&&len===2&&g===0x28&&e!==8))?d.getUint16(p,true):parseFloat(str(p,len));
+      const names={0x00020010:'syntax',0x00280002:'spp',0x00280004:'photo',0x00280008:'frames',0x00280010:'rows',0x00280011:'cols',
+        0x00280030:'spacing',0x00180050:'thick',0x00180088:'gap',0x00280100:'bits',0x00280103:'signed',0x00281050:'wc',
+        0x00281051:'ww',0x00281052:'icpt',0x00281053:'slope',0x00200013:'inst',0x00200032:'pos'};
+      const n=names[key];
+      if(n==='syntax'){syntax=str(p,len);t.syntax=syntax;}
+      else if(n==='photo'||n==='spacing'||n==='pos') t[n]=str(p,len);
+      else if(n) t[n]=num();
+    }
+    p+=len;
+  }
+  throw Error('Няма изображение в този файл.');
+}
+
+async function readOne(f){
+  let head;
+  try{head=parse(await f.slice(0,4*1024*1024).arrayBuffer());}
+  catch(err){head=parse(await f.arrayBuffer());}
+  const {t,syntax}=head;
+  if(!['1.2.840.10008.1.2','1.2.840.10008.1.2.1'].includes(syntax)) throw Error('Неподдържан формат: '+syntax);
+  if((t.spp||1)!==1) throw Error('Цветни изображения не се поддържат.');
+  if(t.bits!==16&&t.bits!==8) throw Error('Неподдържана дълбочина: '+t.bits);
+  const raw=await f.slice(t.pixelOffset,t.pixelOffset+t.pixelLength).arrayBuffer();
+  const A=t.bits===8?Uint8Array:(t.signed?Int16Array:Uint16Array);
+  return {t,px:new A(raw)};
+}
+
+async function load(files){
+  if(!files.length) return;
+  $('msg').textContent='Зареждане…';$('msg').classList.remove('hide');
+  await new Promise(r=>setTimeout(r,30));
+  try{
+    let t,px,nz;
+    if(files.length===1){
+      ({t,px}=await readOne(files[0]));
+      nz=t.frames||1;
+    }else{
+      const list=[];
+      for(const f of files) list.push(await readOne(f));
+      const z=o=>o.t.pos?parseFloat(o.t.pos.split('\\')[2]):o.t.inst||0;
+      list.sort((a,b)=>z(a)-z(b));
+      t=list[0].t;nz=list.length;
+      const n=t.rows*t.cols;
+      px=new list[0].px.constructor(n*nz);
+      list.forEach((o,i)=>{if(o.px.length<n||o.t.rows!==t.rows||o.t.cols!==t.cols) throw Error('Файловете са с различен размер.');px.set(o.px.subarray(0,n),i*n);});
+    }
+    const sp=(t.spacing||'').split('\\').map(Number)[0]||t.thick||1;
+    let dz=t.gap||t.thick||sp;
+    const slope=t.slope||1,icpt=t.icpt||0;
+    let min=1e9,max=-1e9;
+    for(let i=0;i<px.length;i+=97){const v=px[i]*slope+icpt;if(v<min)min=v;if(v>max)max=v;}
+    V={px,nx:t.cols,ny:t.rows,nz,sp,dz,slope,icpt,inv:t.photo==='MONOCHROME1'};
+    cur={x:V.nx>>1,y:V.ny>>1,z:nz>>1};mode='ax';zoom=1;pan={x:0,y:0};
+    const range=Math.max(1,max-min);
+    Object.assign($('wc'),{min:Math.floor(min),max:Math.ceil(max)});
+    Object.assign($('ww'),{min:1,max:Math.ceil(range*1.5)});
+    $('wc').value=Number.isFinite(t.wc)?t.wc:min+range/2;
+    $('ww').value=Number.isFinite(t.ww)?t.ww:range;
+    $('info').textContent=`${V.nx}×${V.ny}×${nz}`+(t.spacing||t.thick?` · ${sp} мм`:'');
+    $('modes').classList.toggle('hide',nz===1);
+    $('ctl').classList.remove('hide');$('msg').classList.add('hide');
+    setMode('ax');
+  }catch(err){$('msg').textContent=err.message;$('msg').classList.remove('hide');}
+}
+
+function setMode(m){
+  mode=m;zoom=1;pan={x:0,y:0};
+  document.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('on',b.dataset.m===m));
+  $('angRow').classList.toggle('hide',m==='ax');
+  $('s').closest('.row').classList.toggle('hide',V.nz===1);
+  syncSlider();draw();
+}
+function basis(){
+  const a=(+$('a').value+(mode==='sa'?90:0))*Math.PI/180;
+  return {ux:Math.cos(a),uy:Math.sin(a),nx:-Math.sin(a),ny:Math.cos(a)};
+}
+function syncSlider(){
+  const s=$('s');
+  if(mode==='ax'){s.min=0;s.max=V.nz-1;s.value=cur.z;return;}
+  const b=basis(),h=Math.ceil(Math.hypot(V.nx,V.ny)/2);
+  s.min=-h;s.max=h;s.value=Math.round((cur.x-V.nx/2)*b.nx+(cur.y-V.ny/2)*b.ny);
+}
+
+function draw(){
+  if(!V) return;
+  const {px,nx,ny,nz}=V,wc=+$('wc').value,ww=+$('ww').value,lo=wc-ww/2,k=255/ww;
+  const g=v=>{let c=(v*V.slope+V.icpt-lo)*k;c=c<0?0:c>255?255:c;return V.inv?255-c:c;};
+  let w,h,aspect=1,cross;
+  if(mode==='ax'){
+    w=nx;h=ny;off.width=w;off.height=h;
+    const im=octx.createImageData(w,h),o=new Uint32Array(im.data.buffer),base=cur.z*nx*ny;
+    for(let i=0;i<w*h;i++){const c=g(px[base+i])|0;o[i]=0xff000000|(c<<16)|(c<<8)|c;}
+    octx.putImageData(im,0,0);cross=[cur.x,cur.y];
+  }else{
+    const b=basis(),s=+$('s').value;
+    w=Math.ceil(Math.hypot(nx,ny));h=nz;aspect=V.dz/V.sp;off.width=w;off.height=h;
+    const im=octx.createImageData(w,h),o=new Uint32Array(im.data.buffer);
+    for(let u=0;u<w;u++){
+      const d=u-w/2,x=Math.round(nx/2+b.nx*s+b.ux*d),y=Math.round(ny/2+b.ny*s+b.uy*d),inside=x>=0&&y>=0&&x<nx&&y<ny;
+      for(let z=0;z<nz;z++){const c=inside?g(px[z*nx*ny+y*nx+x])|0:0;o[z*w+u]=0xff000000|(c<<16)|(c<<8)|c;}
+    }
+    octx.putImageData(im,0,0);
+    cross=[w/2+(cur.x-nx/2)*b.ux+(cur.y-ny/2)*b.uy,cur.z];
+  }
+  const dpr=devicePixelRatio||1,W=cv.clientWidth*dpr,H=cv.clientHeight*dpr;
+  if(cv.width!==Math.round(W)||cv.height!==Math.round(H)){cv.width=W;cv.height=H;}
+  const sc=Math.min(W/w,H/(h*aspect))*zoom;
+  rect={x:(W-w*sc)/2+pan.x,y:(H-h*aspect*sc)/2+pan.y,sx:sc,sy:sc*aspect,w,h,dpr};
+  ctx.fillStyle='#000';ctx.fillRect(0,0,W,H);
+  ctx.drawImage(off,rect.x,rect.y,w*sc,h*aspect*sc);
+  if(nz>1){
+    const X=rect.x+(cross[0]+.5)*rect.sx,Y=rect.y+(cross[1]+.5)*rect.sy,gap=14*dpr;
+    ctx.strokeStyle='rgba(80,200,255,.8)';ctx.lineWidth=dpr;ctx.beginPath();
+    ctx.moveTo(X,0);ctx.lineTo(X,Y-gap);ctx.moveTo(X,Y+gap);ctx.lineTo(X,H);
+    ctx.moveTo(0,Y);ctx.lineTo(X-gap,Y);ctx.moveTo(X+gap,Y);ctx.lineTo(W,Y);ctx.stroke();
+  }
+}
+
+function tap(cx,cy){
+  const r=cv.getBoundingClientRect(),u=((cx-r.left)*rect.dpr-rect.x)/rect.sx,v=((cy-r.top)*rect.dpr-rect.y)/rect.sy;
+  if(u<0||v<0||u>=rect.w||v>=rect.h) return;
+  if(mode==='ax'){cur.x=u|0;cur.y=v|0;}
+  else{
+    const b=basis(),s=+$('s').value,d=u-rect.w/2;
+    cur.x=Math.max(0,Math.min(V.nx-1,Math.round(V.nx/2+b.nx*s+b.ux*d)));
+    cur.y=Math.max(0,Math.min(V.ny-1,Math.round(V.ny/2+b.ny*s+b.uy*d)));
+    cur.z=v|0;
+  }
+  draw();
+}
+
+const pts=new Map();let moved=false,multi=false;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,{x:e.clientX,y:e.clientY,x0:e.clientX,y0:e.clientY});if(pts.size===1){moved=false;multi=false;}else multi=true;});
+cv.addEventListener('pointermove',e=>{
+  const p=pts.get(e.pointerId);if(!p||!V) return;
+  const dpr=devicePixelRatio||1,dx=e.clientX-p.x,dy=e.clientY-p.y;
+  if(pts.size===2){
+    const o=[...pts.entries()].find(q=>q[0]!==e.pointerId)[1];
+    const d0=Math.hypot(p.x-o.x,p.y-o.y),d1=Math.hypot(e.clientX-o.x,e.clientY-o.y);
+    if(d0>0) zoom=Math.max(1,Math.min(10,zoom*d1/d0));
+    pan.x+=dx*dpr/2;pan.y+=dy*dpr/2;
+  }else if(Math.hypot(e.clientX-p.x0,e.clientY-p.y0)>8){moved=true;pan.x+=dx*dpr;pan.y+=dy*dpr;}
+  p.x=e.clientX;p.y=e.clientY;draw();
+});
+cv.addEventListener('pointerup',e=>{pts.delete(e.pointerId);if(V&&!moved&&!multi) tap(e.clientX,e.clientY);});
+cv.addEventListener('pointercancel',e=>pts.delete(e.pointerId));
+
+$('file').onchange=e=>load([...e.target.files]);
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>setMode(b.dataset.m));
+$('s').oninput=()=>{
+  const v=+$('s').value;
+  if(mode==='ax') cur.z=v;
+  else{const b=basis(),now=(cur.x-V.nx/2)*b.nx+(cur.y-V.ny/2)*b.ny;cur.x+=b.nx*(v-now);cur.y+=b.ny*(v-now);}
+  draw();
+};
+$('a').oninput=()=>{syncSlider();draw();};
+$('wc').oninput=$('ww').oninput=draw;
+$('save').onclick=()=>{const a=document.createElement('a');a.href=cv.toDataURL('image/png');a.download='srez.png';a.click();};
+addEventListener('resize',draw);
+</script>
+</body>
+</html>
