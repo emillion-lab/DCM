@@ -124,7 +124,7 @@ async function load(files){
     Object.assign($('ww'),{min:1,max:Math.ceil(range*1.5)});
     $('wc').value=Number.isFinite(t.wc)?t.wc:min+range/2;
     $('ww').value=Number.isFinite(t.ww)?t.ww:range;
-    $('info').textContent=`${V.nx}×${V.ny}×${nz}`+(t.spacing||t.thick?` · ${sp} мм`:'');
+    $('info').textContent=`${V.nx}×${V.ny}×${nz}`+(t.spacing||t.thick?` · ${sp} mm`:'');
     $('modes').classList.toggle('hide',nz===1);
     $('ctl').classList.remove('hide');$('msg').classList.add('hide');
     setMode('ax');
@@ -226,5 +226,6 @@ $('wc').oninput=$('ww').oninput=draw;
 $('save').onclick=()=>{const a=document.createElement('a');a.href=cv.toDataURL('image/png');a.download='srez.png';a.click();};
 addEventListener('resize',draw);
 </script>
+<script src="extra.js"></script>
 </body>
 </html>
