@@ -1,23 +1,23 @@
 (()=>{
 const L={
 bg:{open:'Отвори .dcm',ax:'Отгоре',co:'Отпред',sa:'Отстрани',s:'Срез',a:'Завъртане',wc:'Яркост',ww:'Контраст',tilt:'Наклон',
- hint:'Един пръст: мести и сменя кръста · два пръста: увеличение. Не е за поставяне на диагноза.',
+ hint:'1 пръст: ↕ срезове, ↔ въртене (3D: върти модела) · 2 пръста: увеличение и местене · докосване: кръст. Не е за диагноза.',
  pick:'Избери .dcm файл.<br>Файлът остава на устройството и не се качва никъде.',load:'Зареждане…',err:'Файлът не може да се отвори.',
  no:'Телефонът не дава данни за наклон.'},
 en:{open:'Open .dcm',ax:'Top',co:'Front',sa:'Side',s:'Slice',a:'Rotation',wc:'Brightness',ww:'Contrast',tilt:'Tilt',
- hint:'One finger: pan and set crosshair · two fingers: zoom. Not for diagnosis.',
+ hint:'1 finger: ↕ slices, ↔ rotate (3D: turn the model) · 2 fingers: zoom and pan · tap: crosshair. Not for diagnosis.',
  pick:'Choose a .dcm file.<br>It stays on your device and is never uploaded.',load:'Loading…',err:'This file cannot be opened.',
  no:'This phone gives no tilt data.'},
 el:{open:'Άνοιγμα .dcm',ax:'Πάνω',co:'Μπροστά',sa:'Πλάγια',s:'Τομή',a:'Περιστροφή',wc:'Φωτεινότητα',ww:'Αντίθεση',tilt:'Κλίση',
- hint:'Ένα δάχτυλο: μετακίνηση και σταυρόνημα · δύο δάχτυλα: ζουμ. Όχι για διάγνωση.',
+ hint:'1 δάχτυλο: ↕ τομές, ↔ περιστροφή (3D: γυρίστε το μοντέλο) · 2 δάχτυλα: ζουμ και μετακίνηση · άγγιγμα: σταυρόνημα. Όχι για διάγνωση.',
  pick:'Επιλέξτε αρχείο .dcm.<br>Μένει στη συσκευή σας και δεν ανεβαίνει πουθενά.',load:'Φόρτωση…',err:'Το αρχείο δεν ανοίγει.',
  no:'Το τηλέφωνο δεν δίνει δεδομένα κλίσης.'},
 tr:{open:'.dcm aç',ax:'Üstten',co:'Önden',sa:'Yandan',s:'Kesit',a:'Döndürme',wc:'Parlaklık',ww:'Kontrast',tilt:'Eğim',
- hint:'Tek parmak: kaydır ve imleci ayarla · iki parmak: yakınlaştır. Teşhis için değildir.',
+ hint:'1 parmak: ↕ kesitler, ↔ döndürme (3D: modeli çevirin) · 2 parmak: yakınlaştır ve kaydır · dokun: imleç. Teşhis için değildir.',
  pick:'Bir .dcm dosyası seçin.<br>Dosya cihazınızda kalır, hiçbir yere yüklenmez.',load:'Yükleniyor…',err:'Dosya açılamıyor.',
  no:'Telefon eğim verisi vermiyor.'},
 de:{open:'.dcm öffnen',ax:'Oben',co:'Vorne',sa:'Seite',s:'Schicht',a:'Drehung',wc:'Helligkeit',ww:'Kontrast',tilt:'Neigen',
- hint:'Ein Finger: verschieben und Fadenkreuz setzen · zwei Finger: zoomen. Nicht zur Diagnose.',
+ hint:'1 Finger: ↕ Schichten, ↔ drehen (3D: Modell drehen) · 2 Finger: Zoom und Verschieben · Tippen: Fadenkreuz. Nicht zur Diagnose.',
  pick:'Wähle eine .dcm-Datei.<br>Sie bleibt auf dem Gerät und wird nicht hochgeladen.',load:'Lädt…',err:'Datei kann nicht geöffnet werden.',
  no:'Dieses Telefon liefert keine Neigungsdaten.'}};
 let lang=(navigator.language||'en').slice(0,2);
@@ -53,9 +53,22 @@ new MutationObserver(()=>{
 // Наклон: напред/назад сменя среза, наляво/надясно върти.
 let on=false,base=null,f=null,raf=0,timer=0;
 const dead=v=>Math.abs(v)<2?0:v-Math.sign(v)*2;
+// посока на екрана спрямо света: работи и изправен, и легнал телефон (пълни 360°)
+function heading(e){
+  const r=Math.PI/180,a=(e.alpha||0)*r,b=e.beta*r,g=e.gamma*r;
+  return Math.atan2(Math.sin(a)*Math.cos(g)+Math.cos(a)*Math.sin(b)*Math.sin(g),Math.cos(a)*Math.cos(g)-Math.sin(a)*Math.sin(b)*Math.sin(g));
+}
 function onTilt(e){
   if(e.beta===null||e.gamma===null||!V) return;
   clearTimeout(timer);
+  if(window.dragging) return;
+  if(mode==='3d'){
+    const h=heading(e),v=window.view3d();
+    if(!base||base.mode!==mode){base={mode,h,turn:0,p:e.beta,yaw:v.yaw,pitch:v.pitch};return;}
+    let d=h-base.h;d-=Math.round(d/(2*Math.PI))*2*Math.PI;
+    base.h=h;base.turn+=d;
+    return tilt3d(base.yaw+base.turn,base.pitch+(e.beta-base.p)*Math.PI/180);
+  }
   const o=(screen.orientation&&screen.orientation.angle)||0;
   let p=e.beta,r=e.gamma;
   if(o===90){p=-e.gamma;r=e.beta;}else if(o===270){p=e.gamma;r=-e.beta;}
@@ -64,7 +77,7 @@ function onTilt(e){
   if(!raf) raf=requestAnimationFrame(move);
 }
 function move(){
-  raf=0;if(!on||!base) return;
+  raf=0;if(!on||!base||mode==='3d') return;
   const s=$('s'),a=$('a');
   if(mode!=='ax'){
     const na=Math.round(base.a+dead(f.r-base.r)*2);
@@ -85,5 +98,7 @@ tiltBtn.onclick=async()=>{
   timer=setTimeout(()=>{stop();alert(L[lang].no);},1500);
 };
 $('file').addEventListener('change',stop);
+window.rebaseTilt=()=>{base=null;f=null;};
+const v3=document.createElement('script');v3.src='view3d.js';document.body.appendChild(v3);
 apply();
 })();
